@@ -1,6 +1,5 @@
 import pygame
 import random
-
 import time
 
 # =====================
@@ -10,12 +9,17 @@ CHUNK_TILES = 20       # 每个 Chunk 的瓦片列数
 VISIBLE_CHUNKS = 4     # 左右加载的 Chunk 范围
 
 class Map:
-    def __init__(self, tile_size, width, height, seed=None):
+    def __init__(self, tile_size, width, height, map_type=0, seed=None):
         self.tile_size = tile_size
         self.width = width
         self.height = height
+        self.map_type = map_type # 0: 训练场, 1: 荒原, 2: 禁区
+        
         # 每次启动使用当前时间戳作为随机种子，确保地图更新
         self.seed = seed if seed is not None else int(time.time())
+
+        # 根据地图类型设置难度参数
+        self._set_difficulty_params()
 
         # chunk_index -> tiles
         self.chunks = {}
@@ -26,7 +30,41 @@ class Map:
         # 初始加载
         self.update(0, 0)
 
-    def reset(self):
+    def _set_difficulty_params(self):
+        """根据地图类型设置地形和怪物参数"""
+        if self.map_type == 0: # 训练场
+            self.ground_prob = 0.85      # 地面概率高
+            self.platform_prob = 0.1     # 平台少
+            self.step_prob = 0.1         # 阶梯少
+            self.monster_prob = 0.15     # 怪物少
+            self.min_speed_for_monsters = 4
+            self.monster_speed_range = (1.5, 3.0)
+            self.allowed_monster_types = ["red"]
+            self.bg_color_top = (50, 150, 255) # 蓝天
+        elif self.map_type == 1: # 荒原
+            self.ground_prob = 0.78      # 地面偏多
+            self.platform_prob = 0.15    # 平台适中
+            self.step_prob = 0.15        # 阶梯适中
+            self.monster_prob = 0.18     # 怪物较少
+            self.min_speed_for_monsters = 4
+            self.monster_speed_range = (2.0, 3.8)
+            self.allowed_monster_types = ["red", "blue"]
+            self.bg_color_top = (100, 100, 100) # 阴天
+        else: # 禁区
+            self.ground_prob = 0.55      # 地面少（坑多）
+            self.platform_prob = 0.3     # 平台很多
+            self.step_prob = 0.35        # 阶梯频繁
+            self.monster_prob = 0.6      # 怪物密集
+            self.min_speed_for_monsters = 3
+            self.monster_speed_range = (5.0, 9.0)
+            self.allowed_monster_types = ["red", "blue"]
+            self.bg_color_top = (50, 0, 50) # 紫黑暗调
+
+    def reset(self, new_map_type=None):
+        if new_map_type is not None:
+            self.map_type = new_map_type
+            self._set_difficulty_params()
+        
         self.chunks.clear()
         self.monsters.clear()
         self.all_tiles_cache = []
@@ -64,7 +102,7 @@ class Map:
                 last_y = base_y
                 step_active = False
             else:
-                if r < 0.15:
+                if r < self.step_prob:
                     last_y = base_y + rng.choice([-self.tile_size, self.tile_size])
                     step_active = True
                 else:
@@ -72,35 +110,42 @@ class Map:
 
             # ===== 主地面 =====
             is_ground = False
-            if r < 0.75:
+            if r < self.ground_prob:
                 is_ground = True
                 for y in range(int(last_y), self.height, self.tile_size):
-                    tile_type = "grass" if y == last_y else "dirt"
+                    # 禁区颜色偏暗红，荒原偏灰，训练场正常绿
+                    if self.map_type == 2:
+                        color_type = "dark_dirt"
+                    elif self.map_type == 1:
+                        color_type = "gray_dirt"
+                    else:
+                        color_type = "dirt"
+                        
+                    tile_type = "grass" if y == last_y else color_type
                     tiles.append({
                         "rect": pygame.Rect(current_x, y, self.tile_size, self.tile_size),
                         "type": tile_type
                     })
 
             # ===== 悬浮平台 =====
-            elif r < 0.9:
-                plat_y = base_y - rng.randint(2, 4) * self.tile_size
+            elif r < self.ground_prob + self.platform_prob:
+                plat_y = base_y - rng.randint(2, 5) * self.tile_size
                 tiles.append({
                     "rect": pygame.Rect(current_x, plat_y, self.tile_size, self.tile_size),
                     "type": "grass"
                 })
             
-            # ===== 怪物生成 (速度 >= 6) =====
-            # 只在地面上生成怪物
-            if current_speed >= 6 and is_ground and rng.random() < 0.2:
-                monster_type = "red" if rng.random() < 0.5 else "blue"
-                monster_speed = rng.uniform(2, 4)
-                if monster_type == "blue":
-                    monster_speed = -monster_speed # 蓝色怪物向左移动
+            # ===== 怪物生成 =====
+            if current_speed >= self.min_speed_for_monsters and is_ground and rng.random() < self.monster_prob:
+                m_type = rng.choice(self.allowed_monster_types)
+                m_speed = rng.uniform(*self.monster_speed_range)
+                if m_type == "blue":
+                    m_speed = -m_speed
                 
                 monsters.append({
                     "rect": pygame.Rect(current_x, last_y - 40, 40, 40),
-                    "speed": monster_speed,
-                    "type": monster_type,
+                    "speed": m_speed,
+                    "type": m_type,
                     "spawn_x": current_x,
                     "alive": True
                 })
@@ -138,7 +183,7 @@ class Map:
         if needs_rebuild:
             self._rebuild_cache()
             
-        # 更新怪物位置 (从左往右移动)
+        # 更新怪物位置
         for chunk_idx in self.monsters:
             for monster in self.monsters[chunk_idx]:
                 monster["rect"].x += monster["speed"]
